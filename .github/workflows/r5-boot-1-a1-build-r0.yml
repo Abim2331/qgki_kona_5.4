@@ -87,11 +87,11 @@ jobs:
             exit 1
           fi
           # Only CI-only paths may be added
-          ALLOWED=$(git diff --name-only "$EXPECTED_HEAD" HEAD | grep -vE '^(\.github/|ci/)' | wc -l)
+          ALLOWED=$(git diff --name-only "$EXPECTED_HEAD" HEAD | awk '/^(\.github\/|ci\/)/{next} {n++} END{print n+0}')
           echo "non_ci_paths_changed=$ALLOWED" | tee -a "$OUT"
           if [ "$ALLOWED" -ne 0 ]; then
             echo "FATAL: changes outside .github/ and ci/" | tee -a "$OUT"
-            git diff --name-only "$EXPECTED_HEAD" HEAD | grep -vE '^(\.github/|ci/)' | tee -a "$OUT"
+            git diff --name-only "$EXPECTED_HEAD" HEAD | grep -vE '^(\.github/|ci/)' | tee -a "$OUT" || true
             exit 1
           fi
           echo "SOURCE_IDENTITY=PASS" | tee -a "$OUT"
@@ -349,9 +349,9 @@ jobs:
             for f in out/arch/arm64/boot/Image.gz out/arch/arm64/boot/Image.bz2 out/boot.img; do
               if [ -e "$f" ]; then echo "UNEXPECTED_PRESENT: $f"; else echo "OK_ABSENT: $f"; fi
             done
-            DTBS=$(find out/arch/arm64/boot/dts -name '*.dtb' 2>/dev/null | wc -l)
+            DTBS=$( { if [ -d out/arch/arm64/boot/dts ]; then find out/arch/arm64/boot/dts -name '*.dtb' 2>/dev/null || true; fi; } | wc -l )
             echo "dtb_count=$DTBS (T1 has no board DTS; expect 0)"
-            KOS=$(find out -name '*.ko' 2>/dev/null | wc -l)
+            KOS=$( { find out -name '*.ko' 2>/dev/null || true; } | wc -l )
             echo "ko_count=$KOS (modules not built; expect 0)"
           } | tee "$LOG/artifacts.txt"
 
@@ -379,7 +379,7 @@ jobs:
             echo "run_number=$GITHUB_RUN_NUMBER"
             echo "workflow_sha=$GITHUB_SHA"
             echo "ref=$GITHUB_REF"
-            echo "runner=$RUNNER_NAME ($RUNNER_OS) nproc=$(nproc) mem=$(awk '/MemTotal/{printf \"%.1fG\", $2/1024/1024}' /proc/meminfo)"
+            echo "runner=$RUNNER_NAME ($RUNNER_OS) nproc=$(nproc) mem=$(awk '/MemTotal/{print int($2/1048576) "G"}' /proc/meminfo)"
             echo
             echo "expected_kernel_head=$EXPECTED_HEAD"
             echo "ci_branch_head=$(git rev-parse HEAD)"
