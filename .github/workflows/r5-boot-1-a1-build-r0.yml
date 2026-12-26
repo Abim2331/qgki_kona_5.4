@@ -141,16 +141,16 @@ jobs:
             echo "--- df -i ---"; df -i | sed 's/^/  /'
             echo
             echo "=== TOOLCHAIN ==="
-            clang-14 --version | head -3
+            clang-14 --version | head -3 || true
             ld.lld-14 --version
-            llvm-ar-14 --version | head -1
-            llvm-nm-14 --version | head -1
-            llvm-objcopy-14 --version | head -1
-            llvm-readelf-14 --version | head -1
-            make --version | head -1
+            llvm-ar-14 --version | head -1 || true
+            llvm-nm-14 --version | head -1 || true
+            llvm-objcopy-14 --version | head -1 || true
+            llvm-readelf-14 --version | head -1 || true
+            make --version | head -1 || true
             python3 --version
-            ccache --version | head -1
-            aarch64-linux-gnu-gcc --version | head -1
+            ccache --version | head -1 || true
+            aarch64-linux-gnu-gcc --version | head -1 || true
             echo
             echo "=== GITHUB CONTEXT ==="
             echo "workflow=$GITHUB_WORKFLOW"
