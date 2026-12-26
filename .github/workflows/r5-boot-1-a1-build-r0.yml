@@ -1,0 +1,431 @@
+name: R5-BOOT-1-A1-BUILD-R0
+
+# 专用 workflow：仅构建 Image。
+# 冻结输入：
+#   kernel HEAD = fd5ca9cdb6fc60652e7775633ca077bc9e9ae2b0
+#   candidate config SHA256 = 4f3f1aba6906099976fd09b129931e2fd8ddb0251ed0f53e8739b9431d52e9d7
+#
+# 重要设计：本 workflow 检出的是 CI 分支（含本文件与 ci/candidate.config），
+# 然后**严格证明**该分支的内核源码树与冻结 HEAD 完全一致（仅允许新增 .github/ 与 ci/）。
+# 不修改任何内核源码 / Kconfig / Makefile / DTS / 正式配置。
+# 构建目标：仅 Image。不建 modules / dtbs / DTBO / boot.img。
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_head:
+        description: 'Frozen kernel HEAD (must match)'
+        required: true
+        default: 'fd5ca9cdb6fc60652e7775633ca077bc9e9ae2b0'
+      expected_config_sha:
+        description: 'Frozen candidate config SHA256 (must match)'
+        required: true
+        default: '4f3f1aba6906099976fd09b129931e2fd8ddb0251ed0f53e8739b9431d52e9d7'
+
+concurrency:
+  group: r5-boot-1-a1-build-r0
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Image (isolated)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    env:
+      EXPECTED_HEAD: ${{ inputs.expected_head }}
+      EXPECTED_CONFIG_SHA: ${{ inputs.expected_config_sha }}
+      ARTIFACT_NAME: R5_BOOT_1_A1_BUILD_R0
+
+    steps:
+      - name: Checkout (CI branch that carries this workflow)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: false
+          fetch-tags: false
+
+      - name: Prove kernel tree == frozen HEAD (zero source diff)
+        run: |
+          set -euo pipefail
+          LOG=ci_out/logs
+          mkdir -p "$LOG"
+          OUT="$LOG/source_identity.txt"
+
+          {
+            echo "=== checkout context ==="
+            echo "github_sha=$GITHUB_SHA"
+            echo "github_ref=$GITHUB_REF"
+            echo "branch=$(git rev-parse --abbrev-ref HEAD || echo detached)"
+            echo "ci_branch_head=$(git rev-parse HEAD)"
+            echo "expected_kernel_head=$EXPECTED_HEAD"
+            echo
+            echo "=== does frozen HEAD exist in this repo? ==="
+            git cat-file -t "$EXPECTED_HEAD"
+            echo
+            echo "=== files changed by CI branch relative to frozen HEAD ==="
+            git diff --stat "$EXPECTED_HEAD" HEAD
+            echo
+            echo "=== files changed by CI branch relative to frozen HEAD (name-status) ==="
+            git diff --name-status "$EXPECTED_HEAD" HEAD
+            echo
+            echo "=== diff of kernel source excluding CI-only paths (MUST be empty) ==="
+            git diff "$EXPECTED_HEAD" HEAD -- . ':(exclude).github' ':(exclude)ci' > "$LOG/kernel_source.diff"
+            echo "kernel_source.diff_bytes=$(wc -c < "$LOG/kernel_source.diff")"
+            cat "$LOG/kernel_source.diff"
+          } | tee "$OUT"
+
+          # Hard gates
+          git cat-file -t "$EXPECTED_HEAD" >/dev/null
+          if ! git merge-base --is-ancestor "$EXPECTED_HEAD" HEAD; then
+            echo "FATAL: frozen HEAD is not an ancestor of CI branch head" | tee -a "$OUT"
+            exit 1
+          fi
+          DIFFBYTES=$(wc -c < "$LOG/kernel_source.diff")
+          if [ "$DIFFBYTES" -ne 0 ]; then
+            echo "FATAL: kernel source differs from frozen HEAD ($DIFFBYTES bytes)" | tee -a "$OUT"
+            exit 1
+          fi
+          # Only CI-only paths may be added
+          ALLOWED=$(git diff --name-only "$EXPECTED_HEAD" HEAD | grep -vE '^(\.github/|ci/)' | wc -l)
+          echo "non_ci_paths_changed=$ALLOWED" | tee -a "$OUT"
+          if [ "$ALLOWED" -ne 0 ]; then
+            echo "FATAL: changes outside .github/ and ci/" | tee -a "$OUT"
+            git diff --name-only "$EXPECTED_HEAD" HEAD | grep -vE '^(\.github/|ci/)' | tee -a "$OUT"
+            exit 1
+          fi
+          echo "SOURCE_IDENTITY=PASS" | tee -a "$OUT"
+
+      - name: Verify candidate config SHA256
+        run: |
+          set -euo pipefail
+          LOG=ci_out/logs
+          ACTUAL_SHA=$(sha256sum ci/candidate.config | awk '{print $1}')
+          {
+            echo "expected_config_sha=$EXPECTED_CONFIG_SHA"
+            echo "actual_config_sha=$ACTUAL_SHA"
+            echo "config_lines=$(wc -l < ci/candidate.config)"
+            echo "config_bytes=$(wc -c < ci/candidate.config)"
+          } | tee "$LOG/config_sha_check.txt"
+          if [ "$ACTUAL_SHA" != "$EXPECTED_CONFIG_SHA" ]; then
+            echo "FATAL: config SHA mismatch" | tee -a "$LOG/config_sha_check.txt"
+            exit 1
+          fi
+          echo "CONFIG_SHA=PASS" | tee -a "$LOG/config_sha_check.txt"
+
+      - name: Install toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            device-tree-compiler python3 python3-pip xz-utils \
+            curl ca-certificates clang-14 lld-14 llvm-14 \
+            gcc-aarch64-linux-gnu ccache file
+          sudo apt-get clean
+
+      - name: Record environment
+        run: |
+          set -euo pipefail
+          LOG=ci_out/logs
+          {
+            echo "=== RUNNER ==="
+            echo "runner_os=$RUNNER_OS"
+            echo "runner_arch=$RUNNER_ARCH"
+            echo "runner_name=$RUNNER_NAME"
+            echo "nproc=$(nproc)"
+            echo "kernel=$(uname -a)"
+            echo "--- /etc/os-release ---"; sed 's/^/  /' /etc/os-release
+            echo "--- free -h ---"; free -h | sed 's/^/  /'
+            echo "--- df -h ---"; df -h | sed 's/^/  /'
+            echo "--- df -i ---"; df -i | sed 's/^/  /'
+            echo
+            echo "=== TOOLCHAIN ==="
+            clang-14 --version | head -3
+            ld.lld-14 --version
+            llvm-ar-14 --version | head -1
+            llvm-nm-14 --version | head -1
+            llvm-objcopy-14 --version | head -1
+            llvm-readelf-14 --version | head -1
+            make --version | head -1
+            python3 --version
+            ccache --version | head -1
+            aarch64-linux-gnu-gcc --version | head -1
+            echo
+            echo "=== GITHUB CONTEXT ==="
+            echo "workflow=$GITHUB_WORKFLOW"
+            echo "run_id=$GITHUB_RUN_ID"
+            echo "run_number=$GITHUB_RUN_NUMBER"
+            echo "sha=$GITHUB_SHA"
+            echo "ref=$GITHUB_REF"
+          } | tee "$LOG/environment.txt"
+
+      - name: Fresh out dir + place frozen config
+        run: |
+          set -euo pipefail
+          LOG=ci_out/logs
+          {
+            echo "=== fresh out dir check ==="
+            if [ -e out ]; then echo "UNEXPECTED: out already exists"; ls -la out; exit 1; fi
+            echo "out absent before creation: OK"
+          } | tee "$LOG/config_check.log"
+          mkdir -p out
+          cp ci/candidate.config out/.config
+          PLACED=$(sha256sum out/.config | awk '{print $1}')
+          echo "placed_config_sha=$PLACED" | tee -a "$LOG/config_check.log"
+          [ "$PLACED" = "$EXPECTED_CONFIG_SHA" ] || { echo "FATAL: placed SHA mismatch" | tee -a "$LOG/config_check.log"; exit 1; }
+
+      - name: Config sanity check (read-only; no olddefconfig)
+        run: |
+          set -uo pipefail
+          LOG=ci_out/logs
+          C=out/.config
+          FAIL=0
+          {
+            echo "=== required =y ==="
+            for s in SCSI_UFS_CRYPTO SCSI_UFS_CRYPTO_QTI QTI_CRYPTO_COMMON QTI_CRYPTO_TZ \
+                     REGULATOR_RPMH QCOM_RPMH QCOM_SCM QSEECOM QTEE_SHM_BRIDGE PHY_QCOM_UFS_V4; do
+              line=$(grep -E "^CONFIG_${s}=" "$C" || true)
+              echo "  $s -> ${line:-<ABSENT>}"
+              [ "$line" = "CONFIG_${s}=y" ] || FAIL=$((FAIL+1))
+            done
+            echo "=== required not-set ==="
+            for s in QTI_CRYPTO_FDE QTI_HW_KEY_MANAGER REGULATOR_QCOM_RPMH; do
+              line=$(grep -E "^(# )?CONFIG_${s} " "$C" | head -1 || true)
+              echo "  $s -> ${line:-<ABSENT>}"
+              [ "$line" = "# CONFIG_${s} is not set" ] || FAIL=$((FAIL+1))
+            done
+            echo "=== arch sanity ==="
+            grep -E '^CONFIG_(ARCH_ARM64|ARM64|64BIT)=' "$C" || true
+            echo "=== image/dtb related ==="
+            grep -E '^(# )?CONFIG_(BUILD_ARM64_KERNEL_COMPRESSION_GZIP|BUILD_ARM64_DT_OVERLAY|BUILD_ARM64_UNCOMPRESSED_KERNEL)=' "$C" || true
+            echo "=== modules support ==="
+            grep -E '^CONFIG_MODULES=' "$C" || true
+            echo "fail_count=$FAIL"
+          } | tee -a "$LOG/config_check.log"
+          if [ "$FAIL" -ne 0 ]; then
+            echo "FATAL: $FAIL config checks failed" | tee -a "$LOG/config_check.log"
+            exit 1
+          fi
+          echo "CONFIG_CHECK=PASS" | tee -a "$LOG/config_check.log"
+
+      - name: Build Image
+        id: build
+        run: |
+          set -uo pipefail
+          LOG=ci_out/logs
+          export ARCH=arm64
+          export LLVM=1
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CCACHE_DIR="$HOME/.cache/ccache"
+          export CCACHE_COMPILERCHECK=content
+          export CC="ccache clang-14"
+          export CXX="ccache clang++-14"
+          export LD=ld.lld-14 AR=llvm-ar-14 NM=llvm-nm-14
+          export OBJCOPY=llvm-objcopy-14 OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14
+          export HOSTCC=clang-14 HOSTLD=ld.lld-14
+          export READELF=llvm-readelf-14 OBJSIZE=llvm-size-14
+
+          # LLVM=1 makes the kernel pick bare `clang`; shim it to ccache.
+          mkdir -p /tmp/ccache-masquerade
+          for t in clang clang++ clang-14 clang++-14; do
+            ln -sf "$(command -v ccache)" "/tmp/ccache-masquerade/$t"
+          done
+          export PATH="/tmp/ccache-masquerade:$PATH"
+
+          # Evidence-based job count: ubuntu-22.04 runner = 4 vCPU / 16 GB.
+          JOBS=$(nproc)
+          MEM_GB=$(awk '/MemTotal/{printf "%d", $2/1024/1024}' /proc/meminfo)
+          if [ "$MEM_GB" -lt 8 ]; then JOBS=2; fi
+          if [ "$JOBS" -gt 4 ]; then JOBS=4; fi
+
+          {
+            echo "# build_command.txt"
+            echo "cwd=$(pwd)"
+            echo "ARCH=$ARCH"
+            echo "LLVM=$LLVM"
+            echo "CROSS_COMPILE=$CROSS_COMPILE"
+            echo "CC=$CC"
+            echo "CXX=$CXX"
+            echo "LD=$LD"
+            echo "CCACHE_DIR=$CCACHE_DIR"
+            echo "CCACHE_COMPILERCHECK=$CCACHE_COMPILERCHECK"
+            echo "PATH_prefix=/tmp/ccache-masquerade"
+            echo "nproc=$(nproc)"
+            echo "mem_total_gb=$MEM_GB"
+            echo "JOBS=$JOBS"
+            echo
+            echo "# actual command:"
+            echo "make O=out ARCH=arm64 -j$JOBS LLVM=1 \\"
+            echo "  CC=\"ccache clang-14\" CXX=\"ccache clang++-14\" \\"
+            echo "  KCFLAGS=\"-Wno-align-mismatch -Wno-error -Wno-void-pointer-to-int-cast -Wno-unused-const-variable -Wno-section -Wno-misleading-indentation\" \\"
+            echo "  Image"
+            echo
+            echo "# config: frozen candidate copied verbatim; olddefconfig NOT re-run"
+            echo "# (preserves SHA 4f3f1aba… and avoids compiler-identity drift)"
+          } > "$LOG/build_command.txt"
+
+          ccache -z > /dev/null 2>&1 || true
+          ccache -s > "$LOG/ccache_before.txt" 2>&1 || true
+
+          # background resource monitor
+          (
+            while true; do
+              echo "=== $(date -u +%H:%M:%S) ==="
+              free -m | sed 's/^/MEM /'
+              df -h . | tail -1 | sed 's/^/DISK /'
+              du -sh out 2>/dev/null | sed 's/^/OUT /' || echo "OUT n/a"
+              echo "LOAD $(cut -d' ' -f1-3 /proc/loadavg)"
+              echo "CLANG_PROCS $(pgrep -c clang || echo 0)"
+              sleep 20
+            done
+          ) > "$LOG/resource_monitor.log" 2>&1 &
+          MON=$!
+
+          START=$(date +%s)
+          make O=out ARCH=arm64 -j"$JOBS" LLVM=1 \
+               CC="ccache clang-14" CXX="ccache clang++-14" \
+               KCFLAGS="-Wno-align-mismatch -Wno-error -Wno-void-pointer-to-int-cast -Wno-unused-const-variable -Wno-section -Wno-misleading-indentation" \
+               Image > "$LOG/build.stdout.log" 2> "$LOG/build.stderr.log"
+          RC=$?
+          END=$(date +%s)
+
+          kill "$MON" 2>/dev/null || true
+          cat "$LOG/build.stdout.log" "$LOG/build.stderr.log" > "$LOG/build.combined.log"
+
+          {
+            echo "exit_code=$RC"
+            echo "duration_seconds=$((END-START))"
+            echo "duration_human=$(( (END-START)/60 ))m$(( (END-START)%60 ))s"
+          } > "$LOG/build_exit_code.txt"
+          cat "$LOG/build_exit_code.txt"
+
+          ccache -s > "$LOG/ccache_after.txt" 2>&1 || true
+
+          if [ "$RC" -ne 0 ]; then
+            {
+              echo "# first_error_context.txt"
+              echo "=== first 5 error-like lines ==="
+              grep -n -iE '(^|: )(error|fatal error)|undefined reference' "$LOG/build.combined.log" | head -5 || echo "(none)"
+              echo
+              echo "=== +/- 30 lines around first error ==="
+              FIRST=$(grep -n -iE '(^|: )(error|fatal error)|undefined reference' "$LOG/build.combined.log" | head -1 | cut -d: -f1 || true)
+              if [ -n "${FIRST:-}" ]; then
+                S=$(( FIRST>30 ? FIRST-30 : 1 )); E=$(( FIRST+30 ))
+                sed -n "${S},${E}p" "$LOG/build.combined.log"
+              else
+                echo "(no error-like line; see last_200_lines.txt)"
+              fi
+            } > "$LOG/first_error_context.txt"
+          else
+            echo "# build succeeded" > "$LOG/first_error_context.txt"
+          fi
+
+          tail -200 "$LOG/build.combined.log" > "$LOG/last_200_lines.txt" || true
+          echo "BUILD_EXIT_CODE=$RC"
+          exit "$RC"
+
+      - name: Artifacts metadata
+        if: always()
+        run: |
+          set -uo pipefail
+          LOG=ci_out/logs
+          {
+            echo "# artifacts.txt"
+            for f in out/arch/arm64/boot/Image out/vmlinux out/System.map out/.config; do
+              if [ -e "$f" ]; then
+                echo "--- $f ---"
+                ls -la "$f"
+                file "$f" 2>/dev/null || true
+                sha256sum "$f"
+              else
+                echo "--- $f --- MISSING"
+              fi
+            done
+            echo
+            echo "=== out size ==="; du -sh out 2>/dev/null || true
+            echo
+            echo "=== negative checks (must be absent) ==="
+            for f in out/arch/arm64/boot/Image.gz out/arch/arm64/boot/Image.bz2 out/boot.img; do
+              if [ -e "$f" ]; then echo "UNEXPECTED_PRESENT: $f"; else echo "OK_ABSENT: $f"; fi
+            done
+            DTBS=$(find out/arch/arm64/boot/dts -name '*.dtb' 2>/dev/null | wc -l)
+            echo "dtb_count=$DTBS (T1 has no board DTS; expect 0)"
+            KOS=$(find out -name '*.ko' 2>/dev/null | wc -l)
+            echo "ko_count=$KOS (modules not built; expect 0)"
+          } | tee "$LOG/artifacts.txt"
+
+      - name: Assemble package + SHA256SUMS
+        if: always()
+        run: |
+          set -uo pipefail
+          PKG="ci_out/$ARTIFACT_NAME"
+          mkdir -p "$PKG/logs" "$PKG/objects" "$PKG/report"
+
+          cp -f ci_out/logs/*.txt ci_out/logs/*.log "$PKG/logs/" 2>/dev/null || true
+          cp -f ci/candidate.config "$PKG/logs/candidate.config" 2>/dev/null || true
+          [ -e out/.config ] && cp -f out/.config "$PKG/logs/final.config" || true
+
+          for f in out/arch/arm64/boot/Image out/vmlinux out/System.map; do
+            [ -e "$f" ] && cp -f "$f" "$PKG/objects/"
+          done
+
+          RC=$(head -1 ci_out/logs/build_exit_code.txt 2>/dev/null || echo UNKNOWN)
+
+          {
+            echo "# A1 BUILD R0 — final report (auto-generated)"
+            echo
+            echo "run_id=$GITHUB_RUN_ID"
+            echo "run_number=$GITHUB_RUN_NUMBER"
+            echo "workflow_sha=$GITHUB_SHA"
+            echo "ref=$GITHUB_REF"
+            echo "runner=$RUNNER_NAME ($RUNNER_OS) nproc=$(nproc) mem=$(awk '/MemTotal/{printf \"%.1fG\", $2/1024/1024}' /proc/meminfo)"
+            echo
+            echo "expected_kernel_head=$EXPECTED_HEAD"
+            echo "ci_branch_head=$(git rev-parse HEAD)"
+            echo "kernel_source_diff_bytes=$(wc -c < ci_out/logs/kernel_source.diff 2>/dev/null || echo NA)"
+            echo "expected_config_sha=$EXPECTED_CONFIG_SHA"
+            echo "placed_config_sha=$(sha256sum out/.config 2>/dev/null | awk '{print $1}' || echo NA)"
+            echo
+            echo "build_exit_code=$RC"
+            cat ci_out/logs/build_exit_code.txt 2>/dev/null || true
+            echo
+            echo "## objects"
+            for f in "$PKG"/objects/*; do [ -e "$f" ] && { ls -la "$f"; sha256sum "$f"; }; done
+            echo
+            echo "## config check (tail)"
+            tail -30 ci_out/logs/config_check.log 2>/dev/null || true
+            echo
+            echo "## build tail (last 30)"
+            tail -30 ci_out/logs/build.combined.log 2>/dev/null || true
+            echo
+            echo "## SCOPE LIMITS"
+            echo "Image built != DTB/DTBO pairing correct != boot.img bootable != flash authorized."
+            echo "modules/dtbs/DTBO/boot.img were NOT built."
+          } > "$PKG/report/A1_BUILD_R0_REPORT.md"
+
+          ( cd "$PKG" && find . -type f ! -name SHA256SUMS ! -name 'SHA256SUMS.verify.txt' -exec sha256sum {} \; | sort > SHA256SUMS )
+          ( cd "$PKG" && sha256sum -c SHA256SUMS > SHA256SUMS.verify.txt 2>&1; echo "verify_rc=$?" >> SHA256SUMS.verify.txt )
+          cat "$PKG/SHA256SUMS.verify.txt"
+          echo "--- package files ---"
+          find "$PKG" -type f | sort
+
+      - name: Upload Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: R5_BOOT_1_A1_BUILD_R0
+          path: ci_out/R5_BOOT_1_A1_BUILD_R0/**
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Upload raw logs (fallback)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: R5_BOOT_1_A1_BUILD_R0_RAWLOGS
+          path: ci_out/logs/**
+          retention-days: 30
+          if-no-files-found: warn
