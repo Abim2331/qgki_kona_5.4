@@ -124,6 +124,44 @@ jobs:
             gcc-aarch64-linux-gnu ccache file
           sudo apt-get clean
 
+      - name: Expose unversioned LLVM tool names (persist PATH)
+        run: |
+          set -euo pipefail
+          # Kconfig.include L36: $(error-if,$(failure,command -v $(LD)),...)
+          # With LLVM=1 the kernel also resolves unversioned names such as
+          # ld.lld / llvm-ar / llvm-nm. The Ubuntu lld-14 / llvm-14 packages
+          # only install *-14 suffixed binaries, so create unversioned links
+          # and persist the directory on PATH for all later steps.
+          MASK="$RUNNER_TEMP/llvm-unversioned"
+          mkdir -p "$MASK"
+          MISSING=0
+          for t in ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump \
+                   llvm-readelf llvm-size llvm-strip; do
+            src="/usr/bin/${t}-14"
+            if [ -e "$src" ]; then
+              ln -sf "$src" "$MASK/$t"
+              echo "linked $MASK/$t -> $src"
+            else
+              echo "WARN: $src missing"; MISSING=$((MISSING+1))
+            fi
+          done
+          # clang/clang++ unversioned: ccache masquerade dir is added later in
+          # the build step, so do not shadow it here.
+          echo "$MASK" >> "$GITHUB_PATH"
+          export PATH="$MASK:$PATH"
+          echo "=== resolve check (unversioned) ==="
+          FAIL=0
+          for t in ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump \
+                   llvm-readelf llvm-size llvm-strip; do
+            p=$(command -v "$t" || true)
+            echo "  $t -> ${p:-NOT_FOUND}"
+            [ -n "$p" ] || FAIL=$((FAIL+1))
+          done
+          echo "missing_sources=$MISSING unresolved=$FAIL"
+          [ "$FAIL" -eq 0 ] || { echo "FATAL: unversioned LLVM tools unresolved"; exit 1; }
+          ld.lld --version
+          llvm-ar --version | head -1 || true
+
       - name: Record environment
         run: |
           set -euo pipefail
