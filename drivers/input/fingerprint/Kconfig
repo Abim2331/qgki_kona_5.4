@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+menuconfig INPUT_FINGERPRINT
+	bool "Fingerprint sensors"
+	help
+	  Enable support for fingerprint sensor drivers.
+
+if INPUT_FINGERPRINT
+
+source "drivers/input/fingerprint/fpc_tee/Kconfig"
+
+endif
