@@ -27,6 +27,7 @@
 #include <linux/types.h>
 #include <linux/uaccess.h>
 #include <linux/pmic-voter.h>
+#include "qpnp-fg-gen4-psy.h"
 
 #define fg_dbg(fg, reason, fmt, ...)			\
 	do {							\
