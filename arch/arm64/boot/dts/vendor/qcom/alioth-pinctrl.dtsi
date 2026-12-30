@@ -223,33 +223,6 @@
 		};
 	};
 
-	ln8282_enable_active: ln8282_enable_active {
-		mux {
-			pins = "gpio156";
-			function = "gpio";
-		};
-
-		config {
-			pins = "gpio156";
-			drive-strength = <2>;
-			bias-pull-down;
-			output-low;
-		};
-	};
-	ln8282_enable_suspend: ln8282_enable_suspend {
-		mux {
-			pins = "gpio156";
-			function = "gpio";
-		};
-
-		config {
-			pins = "gpio156";
-			drive-strength = <2>;
-			bias-pull-up;
-			output-high;
-		};
-	};
-
 	txon_enable_active: txon_enable_active {
 		/* active state */
 		mux {

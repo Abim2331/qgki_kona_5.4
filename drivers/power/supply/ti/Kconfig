@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+menu "TI Technologies, Inc. Charger support"
+
+config CHARGER_BQ2597X
+	tristate "TI BQ2597X charge pump driver"
+	depends on I2C
+	help
+	  Say Y here to enable the TI BQ2597X standalone charge pump driver.
+
+endmenu

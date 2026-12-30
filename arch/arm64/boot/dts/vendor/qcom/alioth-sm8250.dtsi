@@ -411,13 +411,10 @@ this file is for attribution only of alioth
 	status = "ok";
 	ln8282@55 {
 		compatible = "lionsemi,ln8282";
-		status = "ok";
+		status = "disabled";
 		reg = <0x55>;
 		ln,enable = <&tlmm 156 0x00>;
 		ln,irq = <&tlmm 158 0x00>;
-		pinctrl-names = "ln8282_active","ln8282_suspend";
-		pinctrl-0 = <&ln8282_enable_active>;
-		pinctrl-1 = <&ln8282_enable_suspend>;
 	};
 
 	idtp9415: idtp9415@3b {
