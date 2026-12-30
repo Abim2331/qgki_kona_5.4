@@ -1,0 +1,176 @@
+name: Build Alioth AnyKernel3
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - bringup/alioth-5.4-drivers
+
+concurrency:
+  group: build-alioth-ak3-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Kona QGKI and package Alioth
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    env:
+      ARCH: arm64
+      CLANG_TRIPLE: aarch64-linux-gnu-
+      CROSS_COMPILE: aarch64-linux-gnu-
+      CONFIG_TARGET: msm.kona-alioth
+      VARIANT: qgki
+      TARGET_BUILD_VARIANT: userdebug
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            device-tree-compiler python3 xz-utils curl ca-certificates \
+            clang-14 lld-14 llvm-14 gcc-aarch64-linux-gnu ccache zip
+          sudo apt-get clean
+
+      - name: Expose unversioned LLVM tools
+        run: |
+          set -euo pipefail
+          mask="$RUNNER_TEMP/llvm-unversioned"
+          mkdir -p "$mask"
+          for tool in ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump \
+                      llvm-readelf llvm-size llvm-strip; do
+            test -x "/usr/bin/${tool}-14"
+            ln -sf "/usr/bin/${tool}-14" "$mask/$tool"
+          done
+          echo "$mask" >> "$GITHUB_PATH"
+
+      - name: Generate and merge Alioth QGKI config
+        run: |
+          set -euo pipefail
+          export ARCH=arm64
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export REAL_CC=clang-14
+          export HOSTCC=clang-14
+          export HOSTLD=ld.lld-14
+          export HOSTAR=llvm-ar-14
+          export LD=ld.lld-14
+
+          scripts/gki/generate_defconfig.sh vendor/kona-qgki_defconfig
+          mkdir -p out
+          make O=out ARCH=arm64 LLVM=1 \
+            CC=clang-14 HOSTCC=clang-14 HOSTLD=ld.lld-14 \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            vendor/kona-qgki_defconfig
+
+          if [ "$CONFIG_TARGET" = "msm.kona-alioth" ]; then
+            KCONFIG_CONFIG=out/.config \
+              scripts/kconfig/merge_config.sh -m -r -O out \
+              out/.config arch/arm64/configs/vendor/xiaomi/alioth.config
+            make O=out ARCH=arm64 LLVM=1 \
+              CC=clang-14 HOSTCC=clang-14 HOSTLD=ld.lld-14 \
+              CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          fi
+
+          grep -qx 'CONFIG_ARCH_KONA=y' out/.config
+          grep -qx 'CONFIG_BUILD_ARM64_DT_OVERLAY=y' out/.config
+
+      - name: Build Image, Kona DTB, and Alioth overlay
+        run: |
+          set -euo pipefail
+          export ARCH=arm64
+          export LLVM=1
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CCACHE_DIR="$HOME/.cache/ccache"
+          export CCACHE_COMPILERCHECK=content
+          export CC="ccache clang-14"
+          export CXX="ccache clang++-14"
+          export LD=ld.lld-14 AR=llvm-ar-14 NM=llvm-nm-14
+          export OBJCOPY=llvm-objcopy-14 OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14
+          export HOSTCC=clang-14 HOSTLD=ld.lld-14
+          export READELF=llvm-readelf-14 OBJSIZE=llvm-size-14
+
+          mkdir -p "$RUNNER_TEMP/ccache-masquerade"
+          for tool in clang clang++ clang-14 clang++-14; do
+            ln -sf "$(command -v ccache)" "$RUNNER_TEMP/ccache-masquerade/$tool"
+          done
+          export PATH="$RUNNER_TEMP/ccache-masquerade:$PATH"
+
+          jobs="$(nproc)"
+          if [ "$jobs" -gt 4 ]; then jobs=4; fi
+
+          make O=out ARCH=arm64 -j"$jobs" LLVM=1 \
+            CC="ccache clang-14" CXX="ccache clang++-14" \
+            KCFLAGS="-Wno-align-mismatch -Wno-error -Wno-void-pointer-to-int-cast -Wno-unused-const-variable -Wno-section -Wno-misleading-indentation" \
+            Image dtbs
+
+          test -s out/arch/arm64/boot/Image
+          test -s out/arch/arm64/boot/dts/vendor/qcom/kona-v2.1.dtb
+          test -s out/arch/arm64/boot/dts/vendor/qcom/alioth-sm8250-overlay.dtbo
+
+      - name: Create dtbo.img
+        run: |
+          set -euo pipefail
+          mkdtboimg="$RUNNER_TEMP/mkdtboimg.py"
+          curl --fail --location --retry 3 \
+            "https://raw.githubusercontent.com/LineageOS/android_system_libufdt/a64ae44a1b04346271632e3779799f3a17dc3d9a/utils/src/mkdtboimg.py" \
+            --output "$mkdtboimg"
+          python3 "$mkdtboimg" create \
+            out/arch/arm64/boot/dtbo.img \
+            --page_size=4096 \
+            out/arch/arm64/boot/dts/vendor/qcom/alioth-sm8250-overlay.dtbo
+          test -s out/arch/arm64/boot/dtbo.img
+
+      - name: Package AnyKernel3 zip
+        run: |
+          set -euo pipefail
+          ak3=AnyKernel3
+          git clone https://github.com/osm0sis/AnyKernel3.git "$ak3"
+          git -C "$ak3" checkout --detach 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
+
+          cat > "$ak3/anykernel.sh" <<'AK3'
+          #!/sbin/sh
+          properties() { '
+          kernel.string=Alioth QGKI 5.4
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=alioth
+          '; }
+
+          BLOCK=/dev/block/bootdevice/by-name/boot;
+          IS_SLOT_DEVICE=1;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          . tools/ak3-core.sh;
+          dump_boot;
+          write_boot;
+          AK3
+          chmod 755 "$ak3/anykernel.sh"
+
+          cp out/arch/arm64/boot/Image "$ak3/Image"
+          cp out/arch/arm64/boot/dts/vendor/qcom/kona-v2.1.dtb "$ak3/dtb"
+          cp out/arch/arm64/boot/dtbo.img "$ak3/dtbo.img"
+
+          zipfile="$GITHUB_WORKSPACE/AnyKernel3-alioth-5.4.zip"
+          (cd "$ak3" && zip -9 -r "$zipfile" . -x '.git/*' '.git/**')
+          test -s "$zipfile"
+          sha256sum "$zipfile"
+
+      - name: Upload AnyKernel3 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnyKernel3-alioth-5.4
+          path: AnyKernel3-alioth-5.4.zip
+          retention-days: 30
+          if-no-files-found: error
