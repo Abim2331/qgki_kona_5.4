@@ -200,6 +200,7 @@ this file is for attribution only of alioth
 		status = "ok";
 		compatible = "focaltech,fts";
 		reg = <0x0>;
+		panel = <&dsi_sim_vid>;
 		spi-max-frequency = <10000000>;
 		interrupt-parent = <&tlmm>;
 		interrupts = <39 0x2008>;
