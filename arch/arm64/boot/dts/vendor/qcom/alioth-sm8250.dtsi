@@ -200,7 +200,7 @@ this file is for attribution only of alioth
 		status = "ok";
 		compatible = "focaltech,fts";
 		reg = <0x0>;
-		panel = <&dsi_sim_vid>;
+		panel = <&dsi_k11a_38_08_0a_dsc_cmd>;
 		spi-max-frequency = <10000000>;
 		interrupt-parent = <&tlmm>;
 		interrupts = <39 0x2008>;
@@ -242,11 +242,6 @@ this file is for attribution only of alioth
 	connectors = <&sde_wb &sde_dsi &sde_dsi1 &sde_rscc>;
 };
 
-&dsi_sim_vid {
-	qcom,panel-supply-entries = <&dsi_panel_pwr_supply_vci>;
-	qcom,platform-reset-gpio = <&tlmm 12 0>;
-};
-
 &pm8150a_amoled {
 	status = "disabled";
 };
@@ -258,7 +253,7 @@ this file is for attribution only of alioth
 &sde_dsi {
 	/delete-property/ vdd-supply;
 	/delete-property/ avdd-supply;
-	qcom,dsi-default-panel = <&dsi_sim_vid>;
+	qcom,dsi-default-panel = <&dsi_k11a_38_08_0a_dsc_cmd>;
 	vci-supply = <&pm8150a_l11>;
 };
 
