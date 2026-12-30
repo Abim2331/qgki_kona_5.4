@@ -40,3 +40,15 @@ gki-only)
 	echo "Unsupported variant '${VARIANT}'"
 	;;
 esac
+
+function merge_alioth_config() {
+	KCONFIG_CONFIG=${OUT_DIR}/.config \
+		${KERNEL_DIR}/scripts/kconfig/merge_config.sh -m -r -O ${OUT_DIR} \
+		${OUT_DIR}/.config \
+		${KERNEL_DIR}/arch/arm64/configs/vendor/xiaomi/alioth.config
+	(cd ${KERNEL_DIR} && make "${TOOL_ARGS[@]}" O=${OUT_DIR} ${MAKE_ARGS} olddefconfig)
+}
+
+if [ "${CONFIG_TARGET}" = "msm.kona-alioth" ]; then
+	append_cmd POST_DEFCONFIG_CMDS 'merge_alioth_config'
+fi
