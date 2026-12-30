@@ -23,8 +23,6 @@
 #include "fg-reg.h"
 #include "fg-alg.h"
 #include "battery-profile-loader.h"
-/* add for get hw country */
-#include <soc/qcom/socinfo.h>
 
 #undef PARAM
 #define PARAM(_id, _addr_word, _addr_byte, _len, _num, _den, _offset,	\
@@ -365,7 +363,6 @@ struct fg_gen4_chip {
 	bool			chg_term_good;
 	bool			soc_scale_mode;
 	bool			fastcharge_mode_enabled;
-	int                     hw_country;
 };
 
 struct bias_config {
@@ -974,10 +971,10 @@ static int fg_gen4_get_cell_impedance(struct fg_gen4_chip *chip, int *val)
 	if (!chip->dt.five_pin_battery)
 		goto out;
 
-	if (fg->charge_type != POWER_SUPPLY_CHARGE_TYPE_TAPER)
+	if (fg->charge_type != POWER_SUPPLY_CHARGE_TYPE_ADAPTIVE)
 		goto out;
 
-	if ((fg->charge_type == POWER_SUPPLY_CHARGE_TYPE_TAPER) &&
+	if ((fg->charge_type == POWER_SUPPLY_CHARGE_TYPE_ADAPTIVE) &&
 		(fg->health != POWER_SUPPLY_HEALTH_GOOD)) {
 		if (!chip->fv_votable)
 			chip->fv_votable = find_votable("FV");
@@ -1926,7 +1923,7 @@ static int qpnp_fg_gen4_get_step_charging_params(struct fg_gen4_chip *chip,
 			return -ENOMEM;
 		}
 
-		rc = read_range_data_from_node(profile_node,
+		rc = qcom_read_range_data_from_node(profile_node,
 				"qcom,step-chg-ranges",
 				chip->ttf->step_chg_cfg,
 				fg->bp.float_volt_uv,
@@ -6842,9 +6839,10 @@ static int fg_gen4_parse_dt(struct fg_gen4_chip *chip)
 	of_property_read_u32(node, "qcom,fg-cutoff-voltage",
 				&chip->dt.cutoff_volt_mv);
 	rc = of_property_read_u32(node, "qcom,fg-cutoff-voltage-global", &temp);
-	if (chip->hw_country == CountryGlobal && !rc) {
+	if (!rc) {
 		chip->dt.cutoff_volt_mv = temp;
-		pr_err("Global cutoff_volt=%d\n", chip->dt.cutoff_volt_mv);
+		pr_debug("Using global cutoff voltage %d mV\n",
+			 chip->dt.cutoff_volt_mv);
 	}
 
 	chip->dt.cutoff_curr_ma = DEFAULT_CUTOFF_CURR_MA;
@@ -7478,8 +7476,6 @@ static int fg_gen4_probe(struct platform_device *pdev)
 			rc);
 		goto exit;
 	}
-
-	chip->hw_country = get_hw_country_version();
 
 	rc = fg_gen4_parse_dt(chip);
 	if (rc < 0) {

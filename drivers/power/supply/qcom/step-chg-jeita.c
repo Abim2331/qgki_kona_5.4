@@ -191,7 +191,7 @@ static bool is_input_present(struct step_chg_info *chip)
 	return false;
 }
 
-static int read_range_data_from_node(struct device_node *node,
+int qcom_read_range_data_from_node(struct device_node *node,
 		const char *prop_str, struct range_data *ranges,
 		int max_threshold, u32 max_value)
 {
@@ -435,7 +435,7 @@ static int get_step_chg_jeita_setting_from_profile(struct step_chg_info *chip)
 	}
 
 	chip->step_chg_cfg_valid = true;
-	rc = read_range_data_from_node(profile_node,
+	rc = qcom_read_range_data_from_node(profile_node,
 			"qcom,step-chg-ranges",
 			chip->step_chg_config->fcc_cfg,
 			chip->soc_based_step_chg ? 100 : max_fv_uv,
@@ -447,7 +447,7 @@ static int get_step_chg_jeita_setting_from_profile(struct step_chg_info *chip)
 	}
 
 	chip->sw_jeita_cfg_valid = true;
-	rc = read_range_data_from_node(profile_node,
+	rc = qcom_read_range_data_from_node(profile_node,
 			"qcom,jeita-fcc-ranges",
 			chip->jeita_fcc_config->fcc_cfg,
 			BATT_HOT_DECIDEGREE_MAX, max_fcc_ma * 1000);
@@ -466,7 +466,7 @@ static int get_step_chg_jeita_setting_from_profile(struct step_chg_info *chip)
 			hysteresis[0], hysteresis[1]);
 	}
 
-	rc = read_range_data_from_node(profile_node,
+	rc = qcom_read_range_data_from_node(profile_node,
 			"qcom,jeita-fv-ranges",
 			chip->jeita_fv_config->fv_cfg,
 			BATT_HOT_DECIDEGREE_MAX, max_fv_uv);

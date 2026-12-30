@@ -4,6 +4,9 @@
 
 #include <linux/power_supply.h>
 
+/* The Kona SMB5 implementation reports taper as ADAPTIVE in this tree. */
+#define POWER_SUPPLY_TYPE_BMS		POWER_SUPPLY_TYPE_MAINS
+
 /*
  * Qualcomm vendor properties are kept private to this driver. Do not add
  * them to the shared power_supply enum; only standard properties are exposed
